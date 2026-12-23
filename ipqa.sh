@@ -603,7 +603,7 @@ patch_ip_script() {
         rm -f "$patched"
         return 1
     fi
-    chmod --reference="$target" "$patched" || { rm -f "$patched"; return 1; }
+    chmod --reference="$target" "$patched" 2>/dev/null || chmod 755 "$patched" || { rm -f "$patched"; return 1; }
     mv -fT -- "$patched" "$target" || { rm -f "$patched"; return 1; }
 
     local tmp_patch
