@@ -1198,6 +1198,105 @@ build_ip_runner_without_media() {
     fi
 }
 
+
+# 自定义邮件出站 25 与 12 家邮局投递检测（不绑定本地源端口 25，避开本机邮局监听冲突）
+# 结果保留原报告 .Mail.DNSBlacklist，仅覆盖 Port25 与 12 个邮箱键
+merge_custom_mail_into_report() {
+    local target_file="$1" fam="$2"
+    [[ "${IPQA_DISABLE_CUSTOM_MAIL:-false}" == "true" ]] && return 0
+    [[ -f "$target_file" ]] || return 1
+    command -v jq >/dev/null 2>&1 || return 1
+
+    local work="$IPQA_HOME/data/.mail-${fam}-$$"
+    mkdir -p "$work" || return 1
+
+    # 解析本机公网 IP（优先报告里非脱敏 IP，脱敏则走外部接口获取）
+    local src_ip
+    src_ip=$(jq -r '.Head.IP // empty' "$target_file")
+    if [[ "$src_ip" == *"*"* || -z "$src_ip" ]]; then
+        if [[ "$fam" == "4" ]]; then
+            src_ip=$(curl -4 -s -m 6 https://api.ipify.org || true)
+        else
+            src_ip=$(curl -6 -s -m 6 https://api64.ipify.org || true)
+        fi
+    fi
+
+    local dns_type
+    if [[ "$fam" == "6" ]]; then
+        dns_type="AAAA"
+    else
+        dns_type="A"
+    fi
+
+    # 探测外部 25 端口（用解析出的 IP 地址直连避免 nc -s 与 IPv6 域名冲突）
+    local probe_hosts=("smtp.mailgun.org" "alt1.gmail-smtp-in.l.google.com" "mx1.hotmail.com")
+    local port25="false" ph pip resp
+    for ph in "${probe_hosts[@]}"; do
+        pip=$(dig +short "$dns_type" "$ph" 2>/dev/null | grep -E '^[0-9a-fA-F.:]+$' | head -1)
+        [[ -z "$pip" ]] && continue
+        if [[ -n "$src_ip" ]]; then
+            resp=$( ( printf 'QUIT\r\n' ) | timeout 6 nc -w5 -s "$src_ip" "$pip" 25 2>&1 || true )
+        else
+            resp=$( ( printf 'QUIT\r\n' ) | timeout 6 nc -w5 "$pip" 25 2>&1 || true )
+        fi
+        if [[ "$resp" == *"220"* ]]; then
+            port25="true"
+            break
+        fi
+    done
+
+    local services=("Gmail" "Outlook" "Yahoo" "Apple" "QQ" "MailRU" "AOL" "GMX" "MailCOM" "163" "Sohu" "Sina")
+    local domains=("gmail.com" "outlook.com" "yahoo.com" "me.com" "qq.com" "mail.ru" "aol.com" "gmx.com" "mail.com" "163.com" "sohu.com" "sina.com")
+
+    if [[ "$port25" != "true" ]]; then
+        for svc in "${services[@]}"; do
+            echo "null" > "$work/$svc.json"
+        done
+    else
+        local i
+        for ((i=0; i<${#services[@]}; i++)); do
+            (
+                svc="${services[$i]}"; dom="${domains[$i]}"
+                ok="false"
+                mxs=$(dig +short MX "$dom" 2>/dev/null | sort -n | awk '{print $2}' | head -3)
+                for mx in $mxs; do
+                    mx_ip=$(dig +short "$dns_type" "${mx%.}" 2>/dev/null | grep -E '^[0-9a-fA-F.:]+$' | head -1)
+                    [[ -z "$mx_ip" ]] && continue
+                    if [[ -n "$src_ip" ]]; then
+                        r=$( ( printf 'QUIT\r\n' ) | timeout 6 nc -w5 -s "$src_ip" "$mx_ip" 25 2>&1 || true )
+                    else
+                        r=$( ( printf 'QUIT\r\n' ) | timeout 6 nc -w5 "$mx_ip" 25 2>&1 || true )
+                    fi
+                    if [[ "$r" == *"220"* ]]; then
+                        ok="true"
+                        break
+                    fi
+                done
+                echo "$ok" > "$work/$svc.json"
+            ) &
+        done
+        wait
+    fi
+
+    local mail_extra="" DQ='"'
+    for svc in "${services[@]}"; do
+        local val
+        val=$(cat "$work/$svc.json" 2>/dev/null || echo "null")
+        [[ "$val" == "true" || "$val" == "false" || "$val" == "null" ]] || val="null"
+        mail_extra+="${DQ}${svc}${DQ}:${val},"
+    done
+    mail_extra="{${mail_extra%,}}"
+
+    local merged_tmp="${target_file}.mail.$$.json"
+    if jq --argjson m "$mail_extra" --argjson p25 "$port25" '.Mail = ((.Mail // {}) * $m * {Port25: $p25})' "$target_file" > "$merged_tmp" 2>/dev/null && mv -fT -- "$merged_tmp" "$target_file"; then
+        rm -rf -- "$work"
+        return 0
+    fi
+    rm -f -- "$merged_tmp" 2>/dev/null || true
+    rm -rf -- "$work"
+    return 1
+}
+
 media_is_blocked() {
     local status="${1,,}"
     [[ "$status" =~ (未解锁|不解锁|失败|屏蔽|不支持|无法|not[[:space:]]+(unlocked|supported|available)|^no($|[[:space:]])|blocked|failed|unsupported|中国|china|禁会员|noprem) ]]
@@ -1721,6 +1820,9 @@ run_check() {
     rm -f "$v4_stderr"
     if command -v merge_custom_media_into_report >/dev/null 2>&1; then
         merge_custom_media_into_report "$v4_tmp" 4 || log_msg "WARN" "IPv4 自定义媒体检测合并失败"
+        if command -v merge_custom_mail_into_report >/dev/null 2>&1; then
+            merge_custom_mail_into_report "$v4_tmp" 4 || log_msg "WARN" "IPv4 自定义邮件检测合并失败"
+        fi
     fi
 
     if validate_ipqa_report "$v4_tmp" v4 && mv -fT -- "$v4_tmp" "$v4_out"; then
@@ -1761,6 +1863,9 @@ run_check() {
         [[ "$ip_runner_v6" != "$IP_SCRIPT" ]] && rm -f "$ip_runner_v6"
         if command -v merge_custom_media_into_report >/dev/null 2>&1; then
             merge_custom_media_into_report "$v6_tmp" 6 || log_msg "WARN" "IPv6 自定义媒体检测合并失败"
+            if command -v merge_custom_mail_into_report >/dev/null 2>&1; then
+                merge_custom_mail_into_report "$v6_tmp" 6 || log_msg "WARN" "IPv6 自定义邮件检测合并失败"
+            fi
         fi
 
         if validate_ipqa_report "$v6_tmp" v6; then

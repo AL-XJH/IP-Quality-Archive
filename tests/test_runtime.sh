@@ -14,6 +14,7 @@ export IPQA_TEST_TIME='2026-10-28_000100' IPQA_TEST_NETFLIX='解锁'
 export IPQA_TEST_WHOIS=false
 export IPQA_TEST_BLOCK_UPDATE=false
 export IPQA_DISABLE_CUSTOM_MEDIA=true
+export IPQA_DISABLE_CUSTOM_MAIL=true
 date() {
     case "$*" in
         '+%Y-%m-%d_%H%M%S') printf '%s\n' "$IPQA_TEST_TIME" ;;
