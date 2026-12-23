@@ -25,7 +25,7 @@ sudo() { return 1; }
 apt-get() { touch "$IPQA_TEST_ROOT/unexpected-apt"; return 1; }
 curl() {
     case "${*: -3:1}" in
-        https://raw.githubusercontent.com/Chen017/IP-Quality-Archive/main/ipqa.sh)
+        https://raw.githubusercontent.com/AL-XJH/IP-Quality-Archive/main/ipqa.sh)
             cp -- "$IPQA_TEST_ROOT/bundle/ipqa.sh" "${@: -1}" ;;
         *) touch "$IPQA_TEST_ROOT/unexpected-download"; return 1 ;;
     esac

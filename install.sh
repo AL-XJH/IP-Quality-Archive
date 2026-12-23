@@ -2,7 +2,7 @@
 # ==============================================================================
 # IP Quality Archive (IPQA) - 一键安装脚本
 # Description: 自动化安装 IPQA 监测系统及必要依赖 (jq, curl, cron)
-# GitHub: https://github.com/Chen017/IP-Quality-Archive
+# GitHub: https://github.com/AL-XJH/IP-Quality-Archive
 # ==============================================================================
 
 set -e
@@ -537,7 +537,7 @@ if [[ -f "$SCRIPT_DIR/ipqa.sh" ]]; then
     fi
 else
     echo -e "${C_CYAN}从远程获取 ipqa.sh...${C_RESET}"
-    if ! safe_download "https://raw.githubusercontent.com/Chen017/IP-Quality-Archive/main/ipqa.sh" "$INSTALL_DIR/ipqa.sh" "ipqa"; then
+    if ! safe_download "https://raw.githubusercontent.com/AL-XJH/IP-Quality-Archive/main/ipqa.sh" "$INSTALL_DIR/ipqa.sh" "ipqa"; then
         echo -e "${C_RED}错误: 无法获取有效的 ipqa.sh 脚本${C_RESET}"
         exit 1
     fi

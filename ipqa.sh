@@ -833,7 +833,7 @@ auto_update_if_needed() {
                 echo "$now_sec" > "$stamp_script"
             else
                 local tmp_ipqa="$IPQA_HOME/.ipqa.sh.tmp.$$.$RANDOM"
-                if curl -fsSL --connect-timeout 8 --max-time 30 -H "Cache-Control: no-cache" "https://raw.githubusercontent.com/Chen017/IP-Quality-Archive/main/ipqa.sh?t=$(date +%s)" -o "$tmp_ipqa" 2>/dev/null; then
+                if curl -fsSL --connect-timeout 8 --max-time 30 -H "Cache-Control: no-cache" "https://raw.githubusercontent.com/AL-XJH/IP-Quality-Archive/main/ipqa.sh?t=$(date +%s)" -o "$tmp_ipqa" 2>/dev/null; then
                     if validate_ipqa_candidate "$tmp_ipqa"; then
                         if [[ -f "$IPQA_HOME/ipqa.sh" ]] && cmp -s "$tmp_ipqa" "$IPQA_HOME/ipqa.sh"; then
                             rm -f "$tmp_ipqa"
@@ -912,6 +912,287 @@ validate_ipqa_report() {
             return 1
             ;;
     esac
+}
+
+
+# ==============================================================================
+# 自定义 9 项流媒体与 AI 解锁检测 (XJH fork: 原 7 项 + Claude + Gemini，不依赖 ip.sh 的 Media 输出)
+# ==============================================================================
+IPQA_MEDIA_UA="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36"
+
+media_item_json() {
+    # $1=status $2=region(optional) $3=type(default 原生)
+    local st="$1" reg="${2:-}" mtype="${3:-原生}"
+    jq -n --arg st "$st" --arg reg "$reg" --arg tp "$mtype" \
+        '{Status: $st, Region: $reg, Type: $tp}' | jq -c 'if .Region == "" or .Region == "null" then del(.Region) end'
+}
+
+detect_one_tiktok() {
+    local fam="$1" body reg
+    body=$(curl -sL --compressed -$fam -m 10 --user-agent "$IPQA_MEDIA_UA" "https://www.tiktok.com/")
+    reg=$(echo "$body" | grep -oE '"region":"[A-Z]{2}"' | grep -v '"region":"CN"' | head -1 | cut -d'"' -f4)
+    if [[ -z "$reg" ]]; then
+        reg=$(echo "$body" | grep -oE '"region":"[A-Z]{2}"' | head -1 | cut -d'"' -f4)
+    fi
+    if [[ -n "$reg" ]]; then
+        media_item_json "解锁" "$reg"
+    else
+        media_item_json "未解锁" ""
+    fi
+}
+
+detect_one_youtube() {
+    local fam="$1" body reg
+    body=$(curl -sL --compressed -$fam -m 10 -H "Accept-Language: en" \
+        -b "CONSENT=YES+cb.20220301-11-p0.en+FX+700" \
+        --user-agent "$IPQA_MEDIA_UA" "https://www.youtube.com/premium")
+    reg=$(echo "$body" | grep -oE '"contentRegion":"[A-Z]{2}"' | head -1 | cut -d'"' -f4)
+    if [[ "$body" == *"www.google.cn"* ]]; then
+        media_item_json "未解锁" "CN"
+    elif [[ "$body" == *"Premium is not available in your country"* ]]; then
+        media_item_json "NoPrem" "$reg"
+    elif [[ "$body" == *"ad-free"* ]]; then
+        media_item_json "解锁" "$reg"
+    else
+        media_item_json "失败" ""
+    fi
+}
+
+detect_one_netflix() {
+    local fam="$1" r1 r2 reg
+    r1=$(curl -sL --compressed -$fam -m 10 --tlsv1.3 --user-agent "$IPQA_MEDIA_UA" "https://www.netflix.com/title/81280792")
+    r2=$(curl -sL --compressed -$fam -m 10 --tlsv1.3 --user-agent "$IPQA_MEDIA_UA" "https://www.netflix.com/title/70143836")
+    reg=$(echo "$r2" | sed -n 's/.*"id":"\([^"]*\)".*"countryName":"[^"]*".*/\1/p' | head -n1)
+    if [[ -z "$r1" || -z "$r2" ]]; then
+        media_item_json "失败" ""
+    elif [[ "$r1" == *"Oh no!"* && "$r2" == *"Oh no!"* ]]; then
+        media_item_json "仅自制" "$reg"
+    elif [[ "$r1" != *"Oh no!"* || "$r2" != *"Oh no!"* ]]; then
+        media_item_json "解锁" "$reg"
+    else
+        media_item_json "未解锁" ""
+    fi
+}
+
+detect_one_amazon() {
+    local fam="$1" body reg
+    body=$(curl -sL --compressed -$fam -m 10 --user-agent "$IPQA_MEDIA_UA" "https://www.primevideo.com")
+    reg=$(echo "$body" | grep -oE '"currentTerritory":\s*"[A-Z]{2}"' | head -1 | cut -d'"' -f4)
+    if [[ "$reg" == "CN" ]]; then
+        media_item_json "未解锁" "$reg"
+    elif [[ -n "$reg" ]]; then
+        media_item_json "解锁" "$reg"
+    else
+        media_item_json "未解锁" ""
+    fi
+}
+
+detect_one_reddit() {
+    local fam="$1" resp code body reg=""
+    local common_headers=(-H 'Accept: */*' -H 'Accept-Language: en-US,en;q=0.9' -H 'Referer: https://www.reddit.com/' -H 'Origin: https://www.reddit.com' -H 'Sec-CH-UA: "Google Chrome";v="136", "Chromium";v="136", "Not.A/Brand";v="99"' -H 'Sec-CH-UA-Mobile: ?0' -H 'Sec-CH-UA-Platform: "Windows"' -H 'Sec-Fetch-Dest: empty' -H 'Sec-Fetch-Mode: cors' -H 'Sec-Fetch-Site: same-origin')
+    resp=$(curl -sL --compressed -$fam -m 10 --http2 --user-agent "$IPQA_MEDIA_UA" "${common_headers[@]}" \
+        -w $'\n%{http_code}' "https://www.reddit.com/svc/shreddit/reddit-chat")
+    code=$(printf '%s' "$resp" | tail -n 1 | tr -d '\r')
+    if [[ "$code" != "200" ]]; then
+        resp=$(curl -sL --compressed -$fam -m 10 --http2 --tlsv1.3 --tls-max 1.3 --user-agent "$IPQA_MEDIA_UA" "${common_headers[@]}" \
+            -w $'\n%{http_code}' "https://www.reddit.com/svc/shreddit/reddit-chat")
+        code=$(printf '%s' "$resp" | tail -n 1 | tr -d '\r')
+    fi
+    body=$(printf '%s' "$resp" | sed '$d')
+    reg=$(echo "$body" | grep -oE 'country="[^"]+"' | head -1 | sed 's/country="//;s/"//')
+    if [[ "$code" == "200" ]]; then
+        media_item_json "解锁" "$reg"
+    elif [[ "$code" == "403" ]]; then
+        media_item_json "受约束" "$reg"
+    else
+        media_item_json "失败" ""
+    fi
+}
+
+detect_one_disney() {
+    local fam="$1"
+    local cookie_url="https://raw.githubusercontent.com/xykt/IPQuality/main/ref/cookies.txt"
+    local cookies pre assertion cookie_tpl refresh body region supported unavail final_url
+    cookies=$(curl -sL -$fam -m 10 "$cookie_url") || { media_item_json "失败" ""; return; }
+    if [[ -z "$cookies" ]]; then
+        media_item_json "失败" ""; return
+    fi
+    local cookie_line
+    cookie_line=$(echo "$cookies" | sed -n '1p')
+    pre=$(curl -s -$fam -m 10 --user-agent "$IPQA_MEDIA_UA" -X POST "https://disney.api.edge.bamgrid.com/devices" \
+        -H "authorization: Bearer ZGlzbmV5JmJyb3dzZXImMS4wLjA.Cu56AgSfBTDag5NiRA81oLHkDZfu5L3CKadnefEAY84" \
+        -H "content-type: application/json; charset=UTF-8" -d '{"deviceFamily":"browser","applicationRuntime":"chrome","deviceProfile":"windows","attributes":{}}')
+    assertion=$(echo "$pre" | jq -r '.assertion // empty' 2>/dev/null)
+    if [[ -z "$assertion" ]]; then
+        media_item_json "失败" ""; return
+    fi
+    cookie_tpl=$(echo "$cookie_line" | sed "s/DISNEYASSERTION/$assertion/g")
+    body=$(curl -s -$fam -m 10 --user-agent "$IPQA_MEDIA_UA" -X POST "https://disney.api.edge.bamgrid.com/token" \
+        -H "authorization: Bearer ZGlzbmV5JmJyb3dzZXImMS4wLjA.Cu56AgSfBTDag5NiRA81oLHkDZfu5L3CKadnefEAY84" -d "$cookie_tpl")
+    if [[ "$body" == *"forbidden-location"* || "$body" == *"403 ERROR"* ]]; then
+        media_item_json "未解锁" ""; return
+    fi
+    refresh=$(echo "$body" | jq -r '.refresh_token // empty' 2>/dev/null)
+    if [[ -z "$refresh" ]]; then
+        media_item_json "未解锁" ""; return
+    fi
+    final_url=$(curl -s -o /dev/null -L -$fam -m 10 -w '%{url_effective}' --user-agent "$IPQA_MEDIA_UA" "https://disneyplus.com")
+    region=$(echo "$body" | jq -r '.location.countryCode // .region // empty' 2>/dev/null)
+    # Refresh token response usually does not carry countryCode, follow xykt's graphql session check
+    if [[ -z "$region" ]]; then
+        local gql_tpl gql_tmp gres
+        gql_tpl=$(echo "$cookies" | sed -n '8p')
+        gql_tmp=$(echo "$gql_tpl" | sed "s/ILOVEDISNEY/$refresh/g")
+        gres=$(curl -s -$fam -m 10 --user-agent "$IPQA_MEDIA_UA" -X POST -sSL "https://disney.api.edge.bamgrid.com/graph/v1/device/graphql" \
+            -H "authorization: ZGlzbmV5JmJyb3dzZXImMS4wLjA.Cu56AgSfBTDag5NiRA81oLHkDZfu5L3CKadnefEAY84" -d "$gql_tmp")
+        region=$(echo "$gres" | jq -r '.extensions.sdk.session.location.countryCode // empty' 2>/dev/null)
+        supported=$(echo "$gres" | jq -r '.extensions.sdk.session.inSupportedLocation // empty' 2>/dev/null)
+    fi
+    [[ "$final_url" == *preview* ]] && unavail="1"
+    if [[ "$region" == "JP" ]]; then
+        media_item_json "解锁" "$region"
+    elif [[ -z "$region" ]]; then
+        media_item_json "失败" ""
+    elif [[ "$supported" == "false" && -z "$unavail" ]]; then
+        media_item_json "Pending" "$region"
+    elif [[ -n "$unavail" ]]; then
+        media_item_json "未解锁" ""
+    elif [[ "$supported" == "true" ]]; then
+        media_item_json "解锁" "$region"
+    else
+        media_item_json "未解锁" ""
+    fi
+}
+
+detect_one_chatgpt() {
+    local fam="$1" r1 r2 code1 reg
+    r1=$(curl -s -$fam -m 10 -A "$IPQA_MEDIA_UA" -H 'Content-Type: application/json' \
+        'https://api.openai.com/compliance/cookie_requirements' -H 'authorization: Bearer x' -w $'\n%{http_code}')
+    code1=$(printf '%s' "$r1" | tail -n 1)
+    if [[ "$r1" == *"unsupported_country"* ]]; then
+        media_item_json "未解锁" ""
+        return
+    fi
+    r2=$(curl -s -$fam -m 10 -A "$IPQA_MEDIA_UA" 'https://ios.chat.openai.com/')
+    reg=$(curl -s -$fam -m 8 'https://chat.openai.com/cdn-cgi/trace' | grep -oE 'loc=[A-Z]{2}' | head -1 | cut -d= -f2)
+    if [[ "$r2" != *"VPN"* && "$code1" != "000" && -n "$r1" ]]; then
+        media_item_json "解锁" "$reg"
+    elif [[ "$r2" == *"VPN"* ]]; then
+        media_item_json "未解锁" ""
+    else
+        media_item_json "失败" ""
+    fi
+}
+
+detect_one_claude() {
+    local fam="$1" resp code body
+    # Web 首页先判显式地区重定向（部分不支持的地区直接 302 到 app-unavailable-in-region，不会返回 JSON）
+    resp=$(curl -sL -$fam -m 10 -A "$IPQA_MEDIA_UA" -o /dev/null -w '%{url_effective}' "https://claude.ai/")
+    if [[ "$resp" == *"app-unavailable-in-region"* ]]; then
+        media_item_json "未解锁" ""
+        return
+    fi
+    # 走官方 API 端点，避开 claude.ai 网页端 Cloudflare cf-mitigated challenge 对 curl 的误杀
+    # 401 authentication_error = 地区支持；403 Request not allowed / 451 = 地区封锁
+    body=$(curl -s -$fam -m 10 -A "$IPQA_MEDIA_UA" -H 'anthropic-version: 2023-06-01' -H 'Accept: application/json' \
+        'https://api.anthropic.com/v1/models' -w $'\n%{http_code}')
+    code=$(printf '%s' "$body" | tail -n 1 | tr -d '\r')
+    if [[ "$code" == "401" && "$body" == *"authentication_error"* ]]; then
+        media_item_json "解锁" ""
+    elif [[ "$code" == "451" || ( "$code" == "403" && ( "$body" == *"Request not allowed"* || "$body" == *"region"* || "$body" == *"unsupported"* ) ) ]]; then
+        media_item_json "未解锁" ""
+    else
+        media_item_json "失败" ""
+    fi
+}
+
+detect_one_gemini() {
+    local fam="$1" body cc3 cc=""
+    body=$(curl -sL --compressed -$fam -m 12 -A "$IPQA_MEDIA_UA" -H 'Accept-Language: en-US,en;q=0.9' "https://gemini.google.com/app")
+    if [[ -z "$body" ]]; then
+        media_item_json "失败" ""
+        return
+    fi
+    # Viewer session 携带 Google 出口的三位国家码，如 [1,null,null,40400,658,"USA"
+    cc3=$(echo "$body" | grep -oE '\[1,null,null,[0-9]+,[0-9]+,\\?"[A-Z]{3}' | head -1 | grep -oE '[A-Z]{3}$')
+    if [[ -z "$cc3" ]]; then
+        cc3=$(echo "$body" | grep -oE ',2,1,200,\\?"[A-Z]{3}' | head -1 | grep -oE '[A-Z]{3}$')
+    fi
+    case "$cc3" in
+        CHN) cc="CN" ;; HKG) cc="HK" ;; MAC) cc="MO" ;; USA) cc="US" ;; JPN) cc="JP" ;; SGP) cc="SG" ;; GBR) cc="GB" ;; RUS) cc="RU" ;; BLR) cc="BY" ;; KOR) cc="KR" ;; DEU) cc="DE" ;; FRA) cc="FR" ;; TWN) cc="TW" ;; CAN) cc="CA" ;; AUS) cc="AU" ;; IND) cc="IN" ;; *) cc="$cc3" ;;
+    esac
+    # 显式不支持文案优先
+    if echo "$body" | grep -qiE "gemini isn.t (currently )?(available|supported) in your (country|region)|gemini is not (available|supported) in your (country|region)"; then
+        media_item_json "未解锁" "$cc"
+        return
+    fi
+    # 官方网页版不支持地区名单（2026-03 起 HKG/MAC 已开放）
+    case "$cc3" in
+        CHN|RUS|BLR|CUB|IRN|PRK|SYR)
+            media_item_json "未解锁" "$cc"
+            ;;
+        [A-Z][A-Z][A-Z])
+            media_item_json "解锁" "$cc"
+            ;;
+        *)
+            media_item_json "失败" ""
+            ;;
+    esac
+}
+
+# 并行执行 9 项检测并合并进报告 JSON 的 .Media 字段（保留原报告其他字段不变）
+merge_custom_media_into_report() {
+    local target_file="$1" fam="$2"
+    [[ "${IPQA_DISABLE_CUSTOM_MEDIA:-false}" == "true" ]] && return 0
+    [[ -f "$target_file" ]] || return 1
+    command -v jq >/dev/null 2>&1 || return 1
+
+    local work="$IPQA_HOME/data/.media-${fam}-$$"
+    mkdir -p "$work" || return 1
+
+    detect_one_tiktok "$fam" > "$work/TikTok.json" &
+    detect_one_disney "$fam" > "$work/DisneyPlus.json" &
+    detect_one_netflix "$fam" > "$work/Netflix.json" &
+    detect_one_youtube "$fam" > "$work/Youtube.json" &
+    detect_one_amazon "$fam" > "$work/AmazonPrimeVideo.json" &
+    detect_one_reddit "$fam" > "$work/Reddit.json" &
+    detect_one_chatgpt "$fam" > "$work/ChatGPT.json" &
+    detect_one_claude "$fam" > "$work/Claude.json" &
+    detect_one_gemini "$fam" > "$work/Gemini.json" &
+
+    wait
+
+    local merged="" k val merged_tmp
+    for k in TikTok DisneyPlus Netflix Youtube AmazonPrimeVideo Reddit ChatGPT Claude Gemini; do
+        val=$(cat "$work/$k.json" 2>/dev/null || true)
+        if [[ -z "$val" ]] || ! echo "$val" | jq -e 'type == "object"' >/dev/null 2>&1; then
+            val='{"Status":"失败"}'
+        fi
+        merged+="\"$k\":$val,"
+    done
+    merged="{${merged%,}}"
+
+    merged_tmp="${target_file}.media.$$.json"
+    if jq --argjson m "$merged" '.Media = $m' "$target_file" > "$merged_tmp" 2>/dev/null && mv -fT -- "$merged_tmp" "$target_file"; then
+        rm -rf -- "$work"
+        return 0
+    fi
+    rm -f -- "$merged_tmp" 2>/dev/null || true
+    rm -rf -- "$work"
+    return 1
+}
+
+# 生成跳过旧媒体检测的 ip.sh 临时执行副本（不改动缓存原文件）
+build_ip_runner_without_media() {
+    local out="$IPQA_HOME/.ip.run.$$.sh"
+    sed -E 's/^(MediaUnlockTest_[A-Za-z_]+|OpenAITest)([[:space:]]+\$2)?$/# IPQA custom media: skipped legacy &/' "$IP_SCRIPT" > "$out" 2>/dev/null || { rm -f "$out"; echo "$IP_SCRIPT"; return; }
+    if bash -n "$out" 2>/dev/null; then
+        chmod 755 "$out"
+        echo "$out"
+    else
+        rm -f "$out"
+        echo "$IP_SCRIPT"
+    fi
 }
 
 media_is_blocked() {
@@ -1228,7 +1509,7 @@ compare_and_alert() {
     fi
 
     # 2. 对比流媒体解锁状态 (M-17: 涵盖所有解锁到受限/仅网页/机房等降级场景)
-    local all_media=("TikTok" "DisneyPlus" "Netflix" "Youtube" "AmazonPrimeVideo" "Reddit" "ChatGPT")
+    local all_media=("TikTok" "DisneyPlus" "Netflix" "Youtube" "AmazonPrimeVideo" "Reddit" "ChatGPT" "Claude" "Gemini")
     for svc in "${all_media[@]}"; do
         local old_status new_status
         old_status=$(jq -r ".Media.$svc.Status // empty" "$prev_file")
@@ -1422,12 +1703,22 @@ run_check() {
     log_msg "INFO" "开始执行 IPv4 检测: $ts"
 
     # 执行 IPv4 检测并输出到临时 JSON (S-03)
+    local ip_runner
+    if command -v build_ip_runner_without_media >/dev/null 2>&1; then
+        ip_runner=$(build_ip_runner_without_media)
+    else
+        ip_runner="$IP_SCRIPT"
+    fi
     local v4_stderr="$V4_DIR/.${ts}.stderr.$$" dbip_diagnostic
-    bash "$IP_SCRIPT" -4 -y -n -p -o "$v4_tmp" >/dev/null 2>"$v4_stderr"
+    bash "$ip_runner" -4 -y -n -p -o "$v4_tmp" >/dev/null 2>"$v4_stderr"
+    [[ "$ip_runner" != "$IP_SCRIPT" ]] && rm -f "$ip_runner"
     while IFS= read -r dbip_diagnostic; do
         log_msg "WARN" "IPv4 $dbip_diagnostic"
     done < <(grep -oE '\[IPQA DB-IP\].*' "$v4_stderr" || true)
     rm -f "$v4_stderr"
+    if command -v merge_custom_media_into_report >/dev/null 2>&1; then
+        merge_custom_media_into_report "$v4_tmp" 4 || log_msg "WARN" "IPv4 自定义媒体检测合并失败"
+    fi
 
     if validate_ipqa_report "$v4_tmp" v4 && mv -fT -- "$v4_tmp" "$v4_out"; then
         v4_success=true
@@ -1457,7 +1748,17 @@ run_check() {
     if [[ "$should_check_v6" == "true" ]]; then
         [[ "$quiet" == "false" ]] && echo -e "${C_CYAN}▶ [2/2] 开始执行 IPv6 质量检测...${C_RESET}"
         log_msg "INFO" "开始执行 IPv6 检测: $ts"
-        bash "$IP_SCRIPT" -6 -y -n -p -o "$v6_tmp" >/dev/null 2>&1
+        local ip_runner_v6
+        if command -v build_ip_runner_without_media >/dev/null 2>&1; then
+            ip_runner_v6=$(build_ip_runner_without_media)
+        else
+            ip_runner_v6="$IP_SCRIPT"
+        fi
+        bash "$ip_runner_v6" -6 -y -n -p -o "$v6_tmp" >/dev/null 2>&1
+        [[ "$ip_runner_v6" != "$IP_SCRIPT" ]] && rm -f "$ip_runner_v6"
+        if command -v merge_custom_media_into_report >/dev/null 2>&1; then
+            merge_custom_media_into_report "$v6_tmp" 6 || log_msg "WARN" "IPv6 自定义媒体检测合并失败"
+        fi
 
         if validate_ipqa_report "$v6_tmp" v6; then
             if mv -fT -- "$v6_tmp" "$v6_out"; then
@@ -2343,7 +2644,7 @@ render_media_unlock_table() {
     echo -ne "  "
     draw_divider "$div_len"
 
-    local services=("TikTok" "DisneyPlus" "Netflix" "Youtube" "AmazonPrimeVideo" "Reddit" "ChatGPT")
+    local services=("TikTok" "DisneyPlus" "Netflix" "Youtube" "AmazonPrimeVideo" "Reddit" "ChatGPT" "Claude" "Gemini")
     local display_names=("TikTok" "Disney+" "Netflix" "YouTube" "AmazonPV" "Reddit" "ChatGPT")
 
     for idx in "${!services[@]}"; do
@@ -2847,6 +3148,8 @@ render_single_archive_card() {
             ["TikTok", "TikTok", ($m.TikTok.Status // "未知"), ($m.TikTok.Region // ""), ($m.TikTok.Type // "")],
             ["AmazonPrimeVideo", "AmazonPV", ($m.AmazonPrimeVideo.Status // $m.AmazonPV.Status // "未知"), ($m.AmazonPrimeVideo.Region // $m.AmazonPV.Region // ""), ($m.AmazonPrimeVideo.Type // $m.AmazonPV.Type // "")],
             ["ChatGPT", "ChatGPT", ($m.ChatGPT.Status // "未知"), ($m.ChatGPT.Region // ""), ($m.ChatGPT.Type // "")],
+            ["Claude", "Claude", ($m.Claude.Status // "未知"), ($m.Claude.Region // ""), ($m.Claude.Type // "")],
+            ["Gemini", "Gemini", ($m.Gemini.Status // "未知"), ($m.Gemini.Region // ""), ($m.Gemini.Type // "")],
             ["Reddit", "Reddit", ($m.Reddit.Status // "未知"), ($m.Reddit.Region // ""), ($m.Reddit.Type // "")]
         ] | .[] | join("\u001f")
     ' "$f" 2>/dev/null)
@@ -3602,7 +3905,7 @@ update_ipqa() {
     local tmp_file="$IPQA_HOME/ipqa.sh.tmp.$$.$RANDOM"
     local main_ok=false
 
-    if curl -fsSL --connect-timeout 10 --max-time 60 -H "Cache-Control: no-cache" "https://raw.githubusercontent.com/Chen017/IP-Quality-Archive/main/ipqa.sh?t=$(date +%s)" -o "$tmp_file" 2>/dev/null; then
+    if curl -fsSL --connect-timeout 10 --max-time 60 -H "Cache-Control: no-cache" "https://raw.githubusercontent.com/AL-XJH/IP-Quality-Archive/main/ipqa.sh?t=$(date +%s)" -o "$tmp_file" 2>/dev/null; then
         if validate_ipqa_candidate "$tmp_file" && mv -fT -- "$tmp_file" "$IPQA_HOME/ipqa.sh"; then
             date +%s > "$IPQA_HOME/.last_script_update" 2>/dev/null || true
             echo -e "${C_GREEN}✔ IPQA 主程序已更新至最新版本${C_RESET}"

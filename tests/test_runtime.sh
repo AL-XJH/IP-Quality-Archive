@@ -13,6 +13,7 @@ export IPQA_TEST_FETCHES="$fixture/fetches"
 export IPQA_TEST_TIME='2026-10-28_000100' IPQA_TEST_NETFLIX='解锁'
 export IPQA_TEST_WHOIS=false
 export IPQA_TEST_BLOCK_UPDATE=false
+export IPQA_DISABLE_CUSTOM_MEDIA=true
 date() {
     case "$*" in
         '+%Y-%m-%d_%H%M%S') printf '%s\n' "$IPQA_TEST_TIME" ;;
@@ -26,7 +27,7 @@ curl() {
         case "$arg" in
             https://raw.githubusercontent.com/xykt/IPQuality/main/ip.sh|https://IP.Check.Place)
                 candidate="$IPQA_TEST_CORE"; break ;;
-            https://raw.githubusercontent.com/Chen017/IP-Quality-Archive/main/ipqa.sh\?*)
+            https://raw.githubusercontent.com/AL-XJH/IP-Quality-Archive/main/ipqa.sh\?*)
                 candidate="$IPQA_TEST_MAIN"; break ;;
         esac
     done
