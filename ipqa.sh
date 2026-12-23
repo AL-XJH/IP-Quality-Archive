@@ -922,9 +922,12 @@ IPQA_MEDIA_UA="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHT
 
 media_item_json() {
     # $1=status $2=region(optional) $3=type(default 原生)
-    local st="$1" reg="${2:-}" mtype="${3:-原生}"
-    jq -n --arg st "$st" --arg reg "$reg" --arg tp "$mtype" \
-        '{Status: $st, Region: $reg, Type: $tp}' | jq -c 'if .Region == "" or .Region == "null" then del(.Region) end'
+    local st="${1:-失败}" reg="${2:-}" mtype="${3:-原生}"
+    if [[ -z "$reg" || "$reg" == "null" ]]; then
+        printf '{"Status":"%s","Type":"%s"}\n' "$st" "$mtype"
+    else
+        printf '{"Status":"%s","Region":"%s","Type":"%s"}\n' "$st" "$reg" "$mtype"
+    fi
 }
 
 detect_one_tiktok() {
