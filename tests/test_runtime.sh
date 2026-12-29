@@ -3,7 +3,14 @@
 set -euo pipefail
 root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 fixture="$(mktemp -d)"
-trap 'rm -rf -- "$fixture"' EXIT
+cleanup_fixture() {
+    local exit_code=$?
+    if (( exit_code != 0 )) && [[ -s "$fixture/cli.log" ]]; then
+        tail -60 "$fixture/cli.log" >&2
+    fi
+    rm -rf -- "$fixture"
+}
+trap cleanup_fixture EXIT
 export HOME="$fixture/home" IPQA_DIR="$fixture/install" TZ=UTC TERM=dumb
 mkdir -p "$HOME" "$IPQA_DIR/data/"{v4,v6}
 printf 'HAS_V6="true"\nAUTO_UPDATE_SCRIPT=false\n' > "$IPQA_DIR/config.sh"
@@ -58,7 +65,10 @@ while (( $# )); do
     esac
     shift
 done
-printf '{"Head":{"IP":"%s"},"Media":{"Netflix":{"Status":"%s"}},"Factor":{"Proxy":{"WHOIS":%s}}}\n' \
+MediaUnlockTest_Wikipedia() { wiki=RdOnly; }
+MediaUnlockTest_Wikipedia
+[[ "$wiki" == RdOnly ]] || exit 1
+printf '{"Head":{"IP":"%s"},"Media":{"Wikipedia":{"Status":"RdOnly"},"Netflix":{"Status":"%s"}},"Factor":{"Proxy":{"WHOIS":%s}}}\n' \
     "$address" "$IPQA_TEST_NETFLIX" "$IPQA_TEST_WHOIS" > "$output"
 CORE
 # Match the minimum size contract without downloading or running the upstream.
@@ -66,7 +76,7 @@ printf '# %3100s\n' '' >> "$IPQA_TEST_CORE"
 cp -- "$IPQA_TEST_CORE" "$IPQA_DIR/ip.sh"
 printf '# fix with the same script_version\n' >> "$IPQA_TEST_CORE"
 run_ipqa() {
-    if ! timeout 30s bash "$root/ipqa.sh" "$@" > "$fixture/cli.log" 2>&1; then
+    if ! timeout "${IPQA_TEST_TIMEOUT:-30s}" bash "$root/ipqa.sh" "$@" > "$fixture/cli.log" 2>&1; then
         cat "$fixture/cli.log" >&2
         return 1
     fi
@@ -76,8 +86,8 @@ run_ipqa --cron
 cmp "$IPQA_TEST_CORE" "$IPQA_DIR/ip.sh"
 [[ $(cat "$IPQA_DIR/.last_core_update") == 1800000000 ]]
 [[ $(wc -l < "$IPQA_TEST_FETCHES") -eq 1 ]]
-jq -e '.Head.IP == "192.0.*.*"' "$IPQA_DIR/data/v4/$IPQA_TEST_TIME.json" >/dev/null
-jq -e '.Head.IP == "2001:db8:*:*:*:*:*"' "$IPQA_DIR/data/v6/$IPQA_TEST_TIME.json" >/dev/null
+jq -e '.Head.IP == "192.0.*.*" and .Media.Wikipedia.Status == "RdOnly"' "$IPQA_DIR/data/v4/$IPQA_TEST_TIME.json" >/dev/null
+jq -e '.Head.IP == "2001:db8:*:*:*:*:*" and .Media.Wikipedia.Status == "RdOnly"' "$IPQA_DIR/data/v6/$IPQA_TEST_TIME.json" >/dev/null
 cp -- "$IPQA_DIR/ip.sh" "$fixture/good-core"
 
 # Bad remote candidate: keep collecting with the cached core and retry next run.

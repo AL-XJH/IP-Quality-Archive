@@ -69,7 +69,7 @@ mkdir -p "$V4_DIR" "$V6_DIR"
 printf '{"Head":{"IP":"192.0.2.4"}}' > "$V4_DIR/2026-10-28_000100.json"
 printf '{"Head":{"IP":"2001:db8::4"}}' > "$V6_DIR/2026-10-27_23-59-50.json"
 view_archives <<< '0' > "$fixture/midnight-output"
-grep 'v4: 192.0.2.4' "$fixture/midnight-output" | grep -q 'v6: 2001:db8::4'
+grep -q 'v4: 192\.0\.2\.4.*v6: 2001:db8::4' "$fixture/midnight-output"
 [[ -z $(load_archive_epochs '2026-10-28_00-0100') ]]
 # Entering an archive number outside the visible page must still pair IPv6.
 V4_DIR="$fixture/jump/v4"

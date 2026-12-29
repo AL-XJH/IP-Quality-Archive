@@ -360,13 +360,14 @@ echo -e "${C_GREEN}✔ 运行目录创建完成 (权限已设为 700)${C_RESET}"
 # 上游 ip.sh 修补函数 (针对临时文件或指定目标执行 patch)
 patch_ip_script() {
     local target="$1"
+    local syntax_output
     [[ ! -f "$target" ]] && return 1
 
     # 1. 修复上游 ip.sh 中 Youtube 地区硬编码内嵌 Font_Red/Font_Green 导致 JSON 存储 1mCN2m 等 ANSI 残渣的 bug
     sed -i 's/youtube\[uregion\]="  \$Font_Red\[CN\]\$Font_Green   "/youtube[uregion]="  [CN]   "/g' "$target" 2>/dev/null || true
 
-    # 2. 与运行时保持一致，避免首次安装缓存遗漏 IPQS 修复。
-    sed -i 's/${ipapi\[ipqs\]:-null}/${ipqs[score]:-null}/g' "$target" 2>/dev/null || true
+    # 2. 与运行时保持一致，避免首次安装缓存遗漏 IPQS 修复 (v2026-12-25 已移除 db_ipqs，保留旧缓存兼容)。
+    sed -i 's/${ipapi\[ipqs\]:-null}/${ipqs[score]:-null}/g; s/${ipqs\[ipqs\]:-null}/${ipqs[score]:-null}/g' "$target" 2>/dev/null || true
 
     # 3. /self 返回连接出口的资料，不能用 -6 将其当作 IPv6 查询。
     # 同时迁移旧缓存的 /$IP 与强制协议族补丁，并记录失败阶段（不增加请求）。
@@ -459,7 +460,7 @@ patch_ip_script() {
             next
         }
         { print }
-    ' "$target" > "$patched" || ! bash -n "$patched" 2>/dev/null; then
+    ' "$target" > "$patched" || ! syntax_output=$(bash -n "$patched" 2>&1) || [[ -n "$syntax_output" ]]; then
         rm -f "$patched"
         return 1
     fi
@@ -476,6 +477,7 @@ safe_download() {
     local dest="$2"
     local ptype="${3:-}"
     local tmp="${dest}.tmp.$$.$RANDOM"
+    local syntax_output
 
     if ! curl -fsSL --connect-timeout 10 --max-time 60 "$url" -o "$tmp" 2>/dev/null; then
         rm -f "$tmp"
@@ -490,7 +492,7 @@ safe_download() {
         return 1
     fi
 
-    if ! bash -n "$tmp" 2>/dev/null; then
+    if ! syntax_output=$(bash -n "$tmp" 2>&1) || [[ -n "$syntax_output" ]]; then
         rm -f "$tmp"
         return 1
     fi

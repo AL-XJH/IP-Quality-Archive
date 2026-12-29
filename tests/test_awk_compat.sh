@@ -14,7 +14,13 @@ for patch_source in ipqa.sh install.sh; do
         patch_ip_script "$candidate" || exit 1
         cp "$candidate" "$candidate.once" || exit 1
         patch_ip_script "$candidate" || exit 1
-        cmp -s "$candidate" "$candidate.once" && bash -n "$candidate"
+        cmp -s "$candidate" "$candidate.once" && bash -n "$candidate" || exit 1
+        # Bash can emit a conditional-expression syntax error and still return 0.
+        printf 'if [[ broken syntax unbalanced\n' > "$candidate"
+        if patch_ip_script "$candidate"; then
+            echo "Invalid conditional accepted by $patch_source" >&2
+            exit 1
+        fi
     ); then
         echo "AWK FAIL: $patch_source core patch" >&2
         exit 1

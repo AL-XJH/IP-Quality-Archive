@@ -500,13 +500,14 @@ check_dependencies() {
 
 patch_ip_script() {
     local target="${1:-$IP_SCRIPT}"
+    local syntax_output
     [[ ! -f "$target" ]] && return 1
 
     # 1. 修复上游 ip.sh 中 Youtube 地区硬编码内嵌 Font_Red/Font_Green 导致 JSON 存储 1mCN2m 等 ANSI 残渣的 bug
     sed -i 's/youtube\[uregion\]="  \$Font_Red\[CN\]\$Font_Green   "/youtube[uregion]="  [CN]   "/g' "$target" 2>/dev/null || true
 
-    # 2. 修复上游 IPQS JSON 序列化读取错误数组，导致有效分数被写成 null
-    sed -i 's/${ipapi\[ipqs\]:-null}/${ipqs[score]:-null}/g' "$target" 2>/dev/null || true
+    # 2. 修复旧版上游 IPQS JSON 序列化读取错误数组 (v2026-12-25 已移除 db_ipqs，保留旧缓存兼容)
+    sed -i 's/${ipapi\[ipqs\]:-null}/${ipqs[score]:-null}/g; s/${ipqs\[ipqs\]:-null}/${ipqs[score]:-null}/g' "$target" 2>/dev/null || true
 
     # 3. /self 返回连接出口的资料，不能用 -6 将其当作 IPv6 查询。
     # 同时迁移旧缓存的 /$IP 与强制协议族补丁，并记录失败阶段（不增加请求）。
@@ -599,7 +600,7 @@ patch_ip_script() {
             next
         }
         { print }
-    ' "$target" > "$patched" || ! bash -n "$patched" 2>/dev/null; then
+    ' "$target" > "$patched" || ! syntax_output=$(bash -n "$patched" 2>&1) || [[ -n "$syntax_output" ]]; then
         rm -f "$patched"
         return 1
     fi
@@ -687,6 +688,7 @@ validate_and_patch_core_candidate() {
 # 校验 IPQA 本身 candidate (Phase E 6.2)
 validate_ipqa_candidate() {
     local candidate="$1"
+    local syntax_output
     [[ -z "$candidate" || ! -f "$candidate" || ! -s "$candidate" ]] && return 1
 
     sed -i 's/\r$//' "$candidate" 2>/dev/null || true
@@ -695,7 +697,7 @@ validate_ipqa_candidate() {
     sz=$(wc -c < "$candidate" 2>/dev/null || echo 0)
     (( sz < 10000 )) && return 1
 
-    bash -n "$candidate" 2>/dev/null || return 1
+    syntax_output=$(bash -n "$candidate" 2>&1) && [[ -z "$syntax_output" ]] || return 1
 
     grep -qE "IP-Quality-Archive|IPQA" "$candidate" 2>/dev/null || return 1
 
@@ -916,7 +918,7 @@ validate_ipqa_report() {
 
 
 # ==============================================================================
-# 自定义 9 项流媒体与 AI 解锁检测 (XJH fork: 原 7 项 + Claude + Gemini，不依赖 ip.sh 的 Media 输出)
+# 自定义流媒体与 AI 检测，仅在核心结果缺失或检测失败时补测
 # ==============================================================================
 IPQA_MEDIA_UA="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36"
 
@@ -1143,61 +1145,61 @@ detect_one_gemini() {
     esac
 }
 
-# 并行执行 9 项检测并合并进报告 JSON 的 .Media 字段（保留原报告其他字段不变）
+# 核心负责完整 14 项。保留其有效结果（包括未解锁、无 IPv6、需验证和只读）。
 merge_custom_media_into_report() {
     local target_file="$1" fam="$2"
     [[ "${IPQA_DISABLE_CUSTOM_MEDIA:-false}" == "true" ]] && return 0
-    [[ -f "$target_file" ]] || return 1
-    command -v jq >/dev/null 2>&1 || return 1
+    [[ -s "$target_file" ]] || return 1
 
-    local work="$IPQA_HOME/data/.media-${fam}-$$"
-    mkdir -p "$work" || return 1
+    local missing work key pid tmp
+    local -a pids=()
+    local -A probes=(
+        [TikTok]=tiktok [DisneyPlus]=disney [Netflix]=netflix [Youtube]=youtube
+        [AmazonPrimeVideo]=amazon [Reddit]=reddit [ChatGPT]=chatgpt [Claude]=claude [Gemini]=gemini
+    )
+    missing=$(jq -r '
+        select(.Head.IP? | type == "string" and length > 0)
+        | .Media as $media
+        | ["TikTok","DisneyPlus","Netflix","Youtube","AmazonPrimeVideo","Reddit","ChatGPT","Claude","Gemini"][]
+        | . as $key
+        | ($media[$key] | if type == "object" then .Status else null end) as $status
+        | select(if ($status|type) != "string" then true
+                 else ($status|test("^\\s*(失败|检测失败|未知|failed|error|unknown|n/a)?\\s*$";"i")) end)
+    ' "$target_file") || return 1
+    [[ -n "$missing" ]] || return 0
+    work=$(mktemp -d "$IPQA_HOME/data/.media-${fam}.XXXXXXXX") || return 1
+    while IFS= read -r key; do
+        "detect_one_${probes[$key]}" "$fam" > "$work/$key.json" &
+        pids+=("$!")
+    done <<< "$missing"
+    for pid in "${pids[@]}"; do wait "$pid" || true; done
 
-    detect_one_tiktok "$fam" > "$work/TikTok.json" &
-    detect_one_disney "$fam" > "$work/DisneyPlus.json" &
-    detect_one_netflix "$fam" > "$work/Netflix.json" &
-    detect_one_youtube "$fam" > "$work/Youtube.json" &
-    detect_one_amazon "$fam" > "$work/AmazonPrimeVideo.json" &
-    detect_one_reddit "$fam" > "$work/Reddit.json" &
-    detect_one_chatgpt "$fam" > "$work/ChatGPT.json" &
-    detect_one_claude "$fam" > "$work/Claude.json" &
-    detect_one_gemini "$fam" > "$work/Gemini.json" &
-
-    wait
-
-    local merged="" k val merged_tmp
-    for k in TikTok DisneyPlus Netflix Youtube AmazonPrimeVideo Reddit ChatGPT Claude Gemini; do
-        val=$(cat "$work/$k.json" 2>/dev/null || true)
-        if [[ -z "$val" ]] || ! echo "$val" | jq -e 'type == "object"' >/dev/null 2>&1; then
-            val='{"Status":"失败"}'
-        fi
-        merged+="\"$k\":$val,"
-    done
-    merged="{${merged%,}}"
-
-    merged_tmp="${target_file}.media.$$.json"
-    if jq --argjson m "$merged" '.Media = $m' "$target_file" > "$merged_tmp" 2>/dev/null && mv -fT -- "$merged_tmp" "$target_file"; then
-        rm -rf -- "$work"
-        return 0
+    # 忽略失败或无效的补测结果。原报告的有效地区、类型和其他字段优先。
+    while IFS= read -r key; do
+        jq -ce --arg key "$key" '
+            select(type == "object" and (.Status | type == "string"))
+            | select(.Status | test("^\\s*(失败|检测失败|未知|failed|error|unknown|n/a)?\\s*$"; "i") | not)
+            | {key: $key, value: .}
+        ' "$work/$key.json" >> "$work/results" 2>/dev/null || true
+    done <<< "$missing"
+    tmp="${target_file}.media.$$.json"
+    local rc=0
+    if [[ -s "$work/results" ]]; then
+        jq --slurpfile results "$work/results" '
+            reduce $results[] as $r (.;
+                .Media[$r.key] |= (
+                    (if type == "object" then . else {} end) as $old
+                    | $old + $r.value
+                    | if ($old.Region | strings | length > 0) // false then .Region = $old.Region else . end
+                    | if ($old.Type | strings | length > 0) // false then .Type = $old.Type else . end
+                )
+            )
+        ' "$target_file" > "$tmp" && mv -fT -- "$tmp" "$target_file" || rc=1
     fi
-    rm -f -- "$merged_tmp" 2>/dev/null || true
+    rm -f -- "$tmp"
     rm -rf -- "$work"
-    return 1
+    return "$rc"
 }
-
-# 生成跳过旧媒体检测的 ip.sh 临时执行副本（不改动缓存原文件）
-build_ip_runner_without_media() {
-    local out="$IPQA_HOME/.ip.run.$$.sh"
-    sed -E 's/^(MediaUnlockTest_[A-Za-z_]+|OpenAITest)([[:space:]]+\$2)?$/# IPQA custom media: skipped legacy &/' "$IP_SCRIPT" > "$out" 2>/dev/null || { rm -f "$out"; echo "$IP_SCRIPT"; return; }
-    if bash -n "$out" 2>/dev/null; then
-        chmod 755 "$out"
-        echo "$out"
-    else
-        rm -f "$out"
-        echo "$IP_SCRIPT"
-    fi
-}
-
 
 # 自定义邮件出站 25 与 12 家邮局投递检测（不绑定本地源端口 25，避开本机邮局监听冲突）
 # 结果保留原报告 .Mail.DNSBlacklist，仅覆盖 Port25 与 12 个邮箱键
@@ -1232,7 +1234,7 @@ merge_custom_mail_into_report() {
     local probe_hosts=("smtp.mailgun.org" "alt1.gmail-smtp-in.l.google.com" "mx1.hotmail.com")
     local port25="false" ph pip resp
     for ph in "${probe_hosts[@]}"; do
-        pip=$(dig +short "$dns_type" "$ph" 2>/dev/null | grep -E '^[0-9a-fA-F.:]+$' | head -1)
+        pip=$(dig +short "$dns_type" "$ph" 2>/dev/null | grep -E '^[0-9a-fA-F.:]+$' | head -1 || true)
         [[ -z "$pip" ]] && continue
         if [[ -n "$src_ip" ]]; then
             resp=$( ( printf 'QUIT\r\n' ) | timeout 6 nc -w5 -s "$src_ip" "$pip" 25 2>&1 || true )
@@ -1245,6 +1247,7 @@ merge_custom_mail_into_report() {
         fi
     done
 
+    local svc dom ok mxs mx mx_ip r
     local services=("Gmail" "Outlook" "Yahoo" "Apple" "QQ" "MailRU" "AOL" "GMX" "MailCOM" "163" "Sohu" "Sina")
     local domains=("gmail.com" "outlook.com" "yahoo.com" "me.com" "qq.com" "mail.ru" "aol.com" "gmx.com" "mail.com" "163.com" "sohu.com" "sina.com")
 
@@ -1258,9 +1261,9 @@ merge_custom_mail_into_report() {
             (
                 svc="${services[$i]}"; dom="${domains[$i]}"
                 ok="false"
-                mxs=$(dig +short MX "$dom" 2>/dev/null | sort -n | awk '{print $2}' | head -3)
+                mxs=$(dig +short MX "$dom" 2>/dev/null | sort -n | awk '{print $2}' | head -3 || true)
                 for mx in $mxs; do
-                    mx_ip=$(dig +short "$dns_type" "${mx%.}" 2>/dev/null | grep -E '^[0-9a-fA-F.:]+$' | head -1)
+                    mx_ip=$(dig +short "$dns_type" "${mx%.}" 2>/dev/null | grep -E '^[0-9a-fA-F.:]+$' | head -1 || true)
                     [[ -z "$mx_ip" ]] && continue
                     if [[ -n "$src_ip" ]]; then
                         r=$( ( printf 'QUIT\r\n' ) | timeout 6 nc -w5 -s "$src_ip" "$mx_ip" 25 2>&1 || true )
@@ -1299,6 +1302,7 @@ merge_custom_mail_into_report() {
 
 media_is_blocked() {
     local status="${1,,}"
+    [[ "$status" =~ (无[[:space:]]*ipv6|no[[:space:]]*ipv6|captcha|需验证|只读|rdonly) ]] && return 1
     [[ "$status" =~ (未解锁|不解锁|失败|屏蔽|不支持|无法|not[[:space:]]+(unlocked|supported|available)|^no($|[[:space:]])|blocked|failed|unsupported|中国|china|禁会员|noprem) ]]
 }
 
@@ -1610,8 +1614,8 @@ compare_and_alert() {
         fi
     fi
 
-    # 2. 对比流媒体解锁状态 (M-17: 涵盖所有解锁到受限/仅网页/机房等降级场景)
-    local all_media=("TikTok" "DisneyPlus" "Netflix" "Youtube" "AmazonPrimeVideo" "Reddit" "ChatGPT" "Claude" "Gemini")
+    # 2. 对比流媒体解锁状态 (M-17: 涵盖所有解锁到受限/仅网页/机房/需验证/只读等降级场景，无IPv6不误报降级)
+    local all_media=("TikTok" "DisneyPlus" "Netflix" "Youtube" "AmazonPrimeVideo" "HBOMax" "iQiyi" "ChatGPT" "Claude" "Gemini" "MetaAI" "Grok" "Reddit" "Wikipedia")
     for svc in "${all_media[@]}"; do
         local old_status new_status
         old_status=$(jq -r ".Media.$svc.Status // empty" "$prev_file")
@@ -1620,10 +1624,12 @@ compare_and_alert() {
             local svc_disp="$svc"
             [[ "$svc" == "AmazonPrimeVideo" ]] && svc_disp="AmazonPV"
             [[ "$svc" == "DisneyPlus" ]] && svc_disp="Disney+"
-            if media_is_blocked "$new_status" ||
-               [[ "$new_status" =~ (失败|屏蔽|No|Blocked|Block|Failed|中国|China|禁会员|NoPrem) || ( "$old_status" =~ (解锁|Yes|Native) && "$new_status" =~ (仅自制|NF\.Only|仅网页|WebOnly|仅APP|APPOnly|机房|IDC|待支持|Pending|受约束|Limited) ) ]]; then
+            if [[ "$new_status" =~ (无[[:space:]]*[Ii][Pp][Vv]6|[Nn][Oo][[:space:]]*[Ii][Pp][Vv]6) ]]; then
+                add_alert "INFO" "$svc_disp 解锁状态变化: [$old_status] 变为 [$new_status]" "$ip_ver"
+            elif media_is_blocked "$new_status" ||
+               [[ "$new_status" =~ (失败|屏蔽|No|Blocked|Block|Failed|中国|China|禁会员|NoPrem) || ( "$old_status" =~ (解锁|Yes|Native) && "$new_status" =~ (仅自制|NF\.Only|仅网页|WebOnly|仅APP|APPOnly|机房|IDC|待支持|Pending|受约束|Limited|需验证|CAPTCHA|只读|RdOnly) ) ]]; then
                 add_alert "CRITICAL" "$svc_disp 解锁状态发生降级: [$old_status] 变为 [$new_status]" "$ip_ver"
-            elif [[ "$old_status" =~ (仅自制|NF\.Only) && "$new_status" =~ (仅网页|WebOnly|仅APP|APPOnly|机房|IDC|待支持|Pending|受约束|Limited) ]]; then
+            elif [[ "$old_status" =~ (仅自制|NF\.Only) && "$new_status" =~ (仅网页|WebOnly|仅APP|APPOnly|机房|IDC|待支持|Pending|受约束|Limited|需验证|CAPTCHA|只读|RdOnly) ]]; then
                 add_alert "WARNING" "$svc_disp 解锁状态发生降级: [$old_status] 变为 [$new_status]" "$ip_ver"
             elif [[ "$new_status" =~ (解锁|Yes|Native) ]]; then
                 add_alert "INFO" "$svc_disp 解锁状态改善: [$old_status] 提升为 [$new_status]" "$ip_ver"
@@ -1805,24 +1811,17 @@ run_check() {
     log_msg "INFO" "开始执行 IPv4 检测: $ts"
 
     # 执行 IPv4 检测并输出到临时 JSON (S-03)
-    local ip_runner
-    if command -v build_ip_runner_without_media >/dev/null 2>&1; then
-        ip_runner=$(build_ip_runner_without_media)
-    else
-        ip_runner="$IP_SCRIPT"
-    fi
     local v4_stderr="$V4_DIR/.${ts}.stderr.$$" dbip_diagnostic
-    bash "$ip_runner" -4 -y -n -p -o "$v4_tmp" >/dev/null 2>"$v4_stderr"
-    [[ "$ip_runner" != "$IP_SCRIPT" ]] && rm -f "$ip_runner"
+    bash "$IP_SCRIPT" -4 -y -n -p -o "$v4_tmp" >/dev/null 2>"$v4_stderr"
     while IFS= read -r dbip_diagnostic; do
         log_msg "WARN" "IPv4 $dbip_diagnostic"
     done < <(grep -oE '\[IPQA DB-IP\].*' "$v4_stderr" || true)
     rm -f "$v4_stderr"
     if command -v merge_custom_media_into_report >/dev/null 2>&1; then
         merge_custom_media_into_report "$v4_tmp" 4 || log_msg "WARN" "IPv4 自定义媒体检测合并失败"
-        if command -v merge_custom_mail_into_report >/dev/null 2>&1; then
-            merge_custom_mail_into_report "$v4_tmp" 4 || log_msg "WARN" "IPv4 自定义邮件检测合并失败"
-        fi
+    fi
+    if command -v merge_custom_mail_into_report >/dev/null 2>&1; then
+        merge_custom_mail_into_report "$v4_tmp" 4 || log_msg "WARN" "IPv4 自定义邮件检测合并失败"
     fi
 
     if validate_ipqa_report "$v4_tmp" v4 && mv -fT -- "$v4_tmp" "$v4_out"; then
@@ -1853,19 +1852,12 @@ run_check() {
     if [[ "$should_check_v6" == "true" ]]; then
         [[ "$quiet" == "false" ]] && echo -e "${C_CYAN}▶ [2/2] 开始执行 IPv6 质量检测...${C_RESET}"
         log_msg "INFO" "开始执行 IPv6 检测: $ts"
-        local ip_runner_v6
-        if command -v build_ip_runner_without_media >/dev/null 2>&1; then
-            ip_runner_v6=$(build_ip_runner_without_media)
-        else
-            ip_runner_v6="$IP_SCRIPT"
-        fi
-        bash "$ip_runner_v6" -6 -y -n -p -o "$v6_tmp" >/dev/null 2>&1
-        [[ "$ip_runner_v6" != "$IP_SCRIPT" ]] && rm -f "$ip_runner_v6"
+        bash "$IP_SCRIPT" -6 -y -n -p -o "$v6_tmp" >/dev/null 2>&1
         if command -v merge_custom_media_into_report >/dev/null 2>&1; then
             merge_custom_media_into_report "$v6_tmp" 6 || log_msg "WARN" "IPv6 自定义媒体检测合并失败"
-            if command -v merge_custom_mail_into_report >/dev/null 2>&1; then
-                merge_custom_mail_into_report "$v6_tmp" 6 || log_msg "WARN" "IPv6 自定义邮件检测合并失败"
-            fi
+        fi
+        if command -v merge_custom_mail_into_report >/dev/null 2>&1; then
+            merge_custom_mail_into_report "$v6_tmp" 6 || log_msg "WARN" "IPv6 自定义邮件检测合并失败"
         fi
 
         if validate_ipqa_report "$v6_tmp" v6; then
@@ -2550,7 +2542,7 @@ show_risk_score() {
     echo -e "${C_GRAY}  - Scamalytics: 0-19 低 | 20-59 中 | 60-89 高 | 90+ 极高${C_RESET}"
     echo -e "${C_GRAY}  - IP2Location: 0-32 低 | 33-65 中 | 66+ 高${C_RESET}"
     echo -e "${C_GRAY}  - AbuseIPDB:   0-24 低 | 25-74 高 | 75+ 建议封禁${C_RESET}"
-    echo -e "${C_GRAY}  - IPQS:        0-74 低 | 75-84 可疑 | 85-89 存在风险 | 90+ 高风险${C_RESET}"
+    echo -e "${C_GRAY}  - IPQS (历史): 0-74 低 | 75-84 可疑 | 85-89 存在风险 | 90+ 高风险${C_RESET}"
     echo -e "${C_GRAY}  - ipapi:       <0.85% 低风险 | 0.85%~3.00% 较高风险 | 3.00%+ 高风险${C_RESET}"
     echo -e "${C_GRAY}  - DB-IP:       0 低 | 50 中 | 100 高${C_RESET}\n"
     read -r -p "按回车键返回主菜单..."
@@ -2752,8 +2744,8 @@ render_media_unlock_table() {
     echo -ne "  "
     draw_divider "$div_len"
 
-    local services=("TikTok" "DisneyPlus" "Netflix" "Youtube" "AmazonPrimeVideo" "Reddit" "ChatGPT" "Claude" "Gemini")
-    local display_names=("TikTok" "Disney+" "Netflix" "YouTube" "AmazonPV" "Reddit" "ChatGPT")
+    local services=("TikTok" "DisneyPlus" "Netflix" "Youtube" "AmazonPrimeVideo" "HBOMax" "iQiyi" "ChatGPT" "Claude" "Gemini" "MetaAI" "Grok" "Reddit" "Wikipedia")
+    local display_names=("TikTok" "Disney+" "Netflix" "YouTube" "AmazonPV" "HBOMax" "iQiyi" "ChatGPT" "Claude" "Gemini" "MetaAI" "Grok" "Reddit" "Wikipedia")
 
     for idx in "${!services[@]}"; do
         local svc="${services[$idx]}"
@@ -2766,7 +2758,9 @@ render_media_unlock_table() {
             local mtype
             mtype=$(jq -r ".Media.$svc.Type // \"\"" "$f")
 
-            if media_is_blocked "$status"; then
+            if [[ "$status" =~ (无[[:space:]]*[Ii][Pp][Vv]6|[Nn][Oo][[:space:]]*[Ii][Pp][Vv]6) ]]; then
+                printf "  %b   " "$SYM_DOT_GRAY"
+            elif media_is_blocked "$status"; then
                 printf "  %b   " "$SYM_DOT_RED"
             elif [[ "$status" =~ (解锁|Yes|Native) ]]; then
                 if [[ "$mtype" =~ (DNS|ViaDNS|Proxy|代理解锁) ]]; then
@@ -2774,7 +2768,7 @@ render_media_unlock_table() {
                 else
                     printf "  %b   " "$SYM_DOT_GREEN"
                 fi
-            elif [[ "$status" =~ (仅自制|Originals|NF\.Only|仅网页|仅APP|WebOnly|APPOnly|机房|IDC|待支持|Pending|受约束|Limited) ]]; then
+            elif [[ "$status" =~ (仅自制|Originals|NF\.Only|仅网页|仅APP|WebOnly|APPOnly|机房|IDC|待支持|Pending|受约束|Limited|需验证|CAPTCHA|只读|RdOnly) ]]; then
                 printf "  %b   " "$SYM_DOT_YELLOW"
             elif [[ "$status" =~ (失败|屏蔽|No|Blocked|Block|Failed|中国|China|禁会员|NoPrem) ]]; then
                 printf "  %b   " "$SYM_DOT_RED"
@@ -3255,10 +3249,15 @@ render_single_archive_card() {
             ["DisneyPlus", "Disney+", ($m.DisneyPlus.Status // "未知"), ($m.DisneyPlus.Region // ""), ($m.DisneyPlus.Type // "")],
             ["TikTok", "TikTok", ($m.TikTok.Status // "未知"), ($m.TikTok.Region // ""), ($m.TikTok.Type // "")],
             ["AmazonPrimeVideo", "AmazonPV", ($m.AmazonPrimeVideo.Status // $m.AmazonPV.Status // "未知"), ($m.AmazonPrimeVideo.Region // $m.AmazonPV.Region // ""), ($m.AmazonPrimeVideo.Type // $m.AmazonPV.Type // "")],
+            ["HBOMax", "HBOMax", ($m.HBOMax.Status // "未知"), ($m.HBOMax.Region // ""), ($m.HBOMax.Type // "")],
+            ["iQiyi", "iQiyi", ($m.iQiyi.Status // "未知"), ($m.iQiyi.Region // ""), ($m.iQiyi.Type // "")],
             ["ChatGPT", "ChatGPT", ($m.ChatGPT.Status // "未知"), ($m.ChatGPT.Region // ""), ($m.ChatGPT.Type // "")],
             ["Claude", "Claude", ($m.Claude.Status // "未知"), ($m.Claude.Region // ""), ($m.Claude.Type // "")],
             ["Gemini", "Gemini", ($m.Gemini.Status // "未知"), ($m.Gemini.Region // ""), ($m.Gemini.Type // "")],
-            ["Reddit", "Reddit", ($m.Reddit.Status // "未知"), ($m.Reddit.Region // ""), ($m.Reddit.Type // "")]
+            ["MetaAI", "MetaAI", ($m.MetaAI.Status // "未知"), ($m.MetaAI.Region // ""), ($m.MetaAI.Type // "")],
+            ["Grok", "Grok", ($m.Grok.Status // "未知"), ($m.Grok.Region // ""), ($m.Grok.Type // "")],
+            ["Reddit", "Reddit", ($m.Reddit.Status // "未知"), ($m.Reddit.Region // ""), ($m.Reddit.Type // "")],
+            ["Wikipedia", "Wikipedia", ($m.Wikipedia.Status // "未知"), ($m.Wikipedia.Region // ""), ($m.Wikipedia.Type // "")]
         ] | .[] | join("\u001f")
     ' "$f" 2>/dev/null)
 
@@ -3309,6 +3308,14 @@ render_single_archive_card() {
                 st_badge="${C_YELLOW}⚠️ 受约束${C_RESET}"
             fi
             [[ -n "$reg" ]] && st_badge+=" ${C_CYAN}[$reg]${C_RESET}"
+        elif [[ "$st" =~ (需验证|CAPTCHA) ]]; then
+            st_badge="${C_YELLOW}⚠️ 需验证${C_RESET}"
+            [[ -n "$reg" ]] && st_badge+=" ${C_CYAN}[$reg]${C_RESET}"
+        elif [[ "$st" =~ (只读|RdOnly) ]]; then
+            st_badge="${C_YELLOW}⚠️ 只读${C_RESET}"
+            [[ -n "$reg" ]] && st_badge+=" ${C_CYAN}[$reg]${C_RESET}"
+        elif [[ "$st" =~ (无[[:space:]]*[Ii][Pp][Vv]6|[Nn][Oo][[:space:]]*[Ii][Pp][Vv]6) ]]; then
+            st_badge="${C_GRAY}○ 无IPv6${C_RESET}"
         elif [[ "$st" =~ (失败|屏蔽|No|Blocked|Block|Failed) ]]; then
             st_badge="${C_RED}✗ 屏蔽/失败${C_RESET}"
         elif [[ "$st" =~ (中国|China) ]]; then
