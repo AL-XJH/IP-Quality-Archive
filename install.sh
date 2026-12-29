@@ -312,6 +312,8 @@ pkg_install() {
 needed_pkgs=()
 has_cmd jq || needed_pkgs+=("jq")
 has_cmd curl || needed_pkgs+=("curl")
+has_cmd nc || needed_pkgs+=("netcat-openbsd")
+has_cmd timeout || needed_pkgs+=("coreutils")
 
 # 匹配 Debian/Ubuntu 下 cron 软件包
 if ! has_cmd crontab; then
@@ -346,6 +348,11 @@ fi
 if ! has_cmd dig && ! has_cmd nslookup; then
     echo -e "${C_YELLOW}⚠ 提示: 未检测到 dig/nslookup (dnsutils)，DNS 解锁精确判定可能受限${C_RESET}"
 fi
+for dependency in dig nc timeout; do
+    if ! has_cmd "$dependency"; then
+        echo -e "${C_YELLOW}⚠ 提示: 缺少 $dependency，邮件补测将跳过并保留原生结果 (需要 dnsutils、netcat-openbsd、coreutils)${C_RESET}"
+    fi
+done
 echo -e "${C_GREEN}✔ 必要依赖检查通过 (jq, curl, bash ${BASH_VERSINFO[0]}.${BASH_VERSINFO[1]})${C_RESET}"
 
 # 2. 创建目录结构

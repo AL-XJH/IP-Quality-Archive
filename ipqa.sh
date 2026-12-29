@@ -1209,6 +1209,14 @@ merge_custom_mail_into_report() {
     [[ -f "$target_file" ]] || return 1
     command -v jq >/dev/null 2>&1 || return 1
 
+    local dependency
+    for dependency in dig nc timeout; do
+        if ! command -v "$dependency" >/dev/null 2>&1; then
+            printf 'IPQA 邮件补测缺少 %s，保留原生检测结果\n' "$dependency" >&2
+            return 0
+        fi
+    done
+
     local work="$IPQA_HOME/data/.mail-${fam}-$$"
     mkdir -p "$work" || return 1
 

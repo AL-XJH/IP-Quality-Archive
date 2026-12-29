@@ -10,7 +10,7 @@
 | `scripts/package.sh` | 生成包含 `install.sh`、`ipqa.sh` 和许可证的安装包。 |
 | `.github/workflows/ci.yml` | 运行静态检查、两种 awk 的离线回归及安装包测试。 |
 
-运行目录默认是 `~/.ipqa`。运行时优先使用显式 `IPQA_DIR`，否则解析实际启动脚本及其软链接，在脚本同目录有 `config.sh` 时使用该目录。安装器可通过 `--dir` 指定路径。脚本支持 Bash 4.2 及以上，依赖 `curl`、`jq` 和 GNU 用户空间工具。Cron 和 DNS 查询分别使用 `cron`、`dnsutils`。
+运行目录默认是 `~/.ipqa`。运行时优先使用显式 `IPQA_DIR`，否则解析实际启动脚本及其软链接，在脚本同目录有 `config.sh` 时使用该目录。安装器可通过 `--dir` 指定路径。脚本支持 Bash 4.2 及以上，依赖 `curl`、`jq` 和 GNU 用户空间工具。Cron 和 DNS 查询分别使用 `cron`、`dnsutils`。邮件补测还使用 `netcat-openbsd` 的 `nc` 和 `coreutils` 的 `timeout`，安装器会补装缺少的包。运行时缺少 `dig`、`nc` 或 `timeout` 时跳过邮件补测并保留原生结果。`tests/test_custom_media.sh` 覆盖缺依赖、成功 SMTP 回应及双栈源地址绑定。
 
 - `config.sh` 由白名单解析器读取，应填写普通键值。旧 `AUTO_UPDATE` 仅在新字段缺失时生效，保存后写入规范化的 `AUTO_UPDATE_SCRIPT`。保留现有用户配置和数据目录是升级流程的要求。
 - `data/v4/`、`data/v6/` 保存独立的报告，`data/alerts.log` 保存 `时间|等级|消息|协议` 记录，`logs/ipqa.log` 保存运行诊断。Komari 插件可消费这些文件，修改命名、JSON 或日志格式前先核对消费者。
