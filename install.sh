@@ -546,7 +546,7 @@ if [[ -f "$SCRIPT_DIR/ipqa.sh" ]]; then
     fi
 else
     echo -e "${C_CYAN}从远程获取 ipqa.sh...${C_RESET}"
-    if ! safe_download "https://raw.githubusercontent.com/AL-XJH/IP-Quality-Archive/main/ipqa.sh" "$INSTALL_DIR/ipqa.sh" "ipqa"; then
+    if ! safe_download "https://raw.githubusercontent.com/AL-XJH/IP-Quality-Archive/custom/ipqa.sh" "$INSTALL_DIR/ipqa.sh" "ipqa"; then
         echo -e "${C_RED}错误: 无法获取有效的 ipqa.sh 脚本${C_RESET}"
         exit 1
     fi

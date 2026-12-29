@@ -35,7 +35,7 @@ curl() {
         case "$arg" in
             https://raw.githubusercontent.com/xykt/IPQuality/main/ip.sh|https://IP.Check.Place)
                 candidate="$IPQA_TEST_CORE"; break ;;
-            https://raw.githubusercontent.com/AL-XJH/IP-Quality-Archive/main/ipqa.sh\?*)
+            https://raw.githubusercontent.com/AL-XJH/IP-Quality-Archive/custom/ipqa.sh\?*)
                 candidate="$IPQA_TEST_MAIN"; break ;;
         esac
     done

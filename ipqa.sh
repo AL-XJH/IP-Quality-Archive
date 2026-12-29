@@ -835,7 +835,7 @@ auto_update_if_needed() {
                 echo "$now_sec" > "$stamp_script"
             else
                 local tmp_ipqa="$IPQA_HOME/.ipqa.sh.tmp.$$.$RANDOM"
-                if curl -fsSL --connect-timeout 8 --max-time 30 -H "Cache-Control: no-cache" "https://raw.githubusercontent.com/AL-XJH/IP-Quality-Archive/main/ipqa.sh?t=$(date +%s)" -o "$tmp_ipqa" 2>/dev/null; then
+                if curl -fsSL --connect-timeout 8 --max-time 30 -H "Cache-Control: no-cache" "https://raw.githubusercontent.com/AL-XJH/IP-Quality-Archive/custom/ipqa.sh?t=$(date +%s)" -o "$tmp_ipqa" 2>/dev/null; then
                     if validate_ipqa_candidate "$tmp_ipqa"; then
                         if [[ -f "$IPQA_HOME/ipqa.sh" ]] && cmp -s "$tmp_ipqa" "$IPQA_HOME/ipqa.sh"; then
                             rm -f "$tmp_ipqa"
@@ -4028,7 +4028,7 @@ update_ipqa() {
     local tmp_file="$IPQA_HOME/ipqa.sh.tmp.$$.$RANDOM"
     local main_ok=false
 
-    if curl -fsSL --connect-timeout 10 --max-time 60 -H "Cache-Control: no-cache" "https://raw.githubusercontent.com/AL-XJH/IP-Quality-Archive/main/ipqa.sh?t=$(date +%s)" -o "$tmp_file" 2>/dev/null; then
+    if curl -fsSL --connect-timeout 10 --max-time 60 -H "Cache-Control: no-cache" "https://raw.githubusercontent.com/AL-XJH/IP-Quality-Archive/custom/ipqa.sh?t=$(date +%s)" -o "$tmp_file" 2>/dev/null; then
         if validate_ipqa_candidate "$tmp_file" && mv -fT -- "$tmp_file" "$IPQA_HOME/ipqa.sh"; then
             date +%s > "$IPQA_HOME/.last_script_update" 2>/dev/null || true
             echo -e "${C_GREEN}✔ IPQA 主程序已更新至最新版本${C_RESET}"

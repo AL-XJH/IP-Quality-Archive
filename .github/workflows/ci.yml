@@ -2,13 +2,13 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [custom]
     paths-ignore:
       - README.md
       - 'docs/**'
       - 'pics/**'
   pull_request:
-    branches: [main]
+    branches: [custom]
   workflow_dispatch:
 
 permissions:

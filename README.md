@@ -1,5 +1,7 @@
 # IP Quality Archive (IPQA)
 
+AL-XJH 定制版的分支、发行版与安装说明见 [CUSTOM.md](CUSTOM.md)。
+
 <p align="center">
   <strong>面向 Linux VPS 的 IP 质量定时归档、历史追踪与异常变动监测工具</strong>
 </p>
@@ -22,7 +24,7 @@ IPQA 可以完全独立使用；如果同时部署 Komari，还可通过配套�
 脚本支持 Debian/Ubuntu
 
 ```bash
-bash <(curl -sL https://raw.githubusercontent.com/Chen017/IP-Quality-Archive/main/install.sh)
+bash <(curl -fsSL https://raw.githubusercontent.com/AL-XJH/IP-Quality-Archive/custom/install.sh)
 ```
 
 安装完成后运行：
